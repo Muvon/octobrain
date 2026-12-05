@@ -5,12 +5,22 @@ on:
     branches: [ master, main, develop ]
   pull_request:
     branches: [ master, main, develop ]
+    # `closed` starts a run whose jobs are all skipped. The run shares the pull
+    # request's concurrency group, so it cancels the one still in progress when the
+    # pull request is merged or closed.
+    types: [ opened, synchronize, reopened, closed ]
+  # Weekly: the beta and nightly toolchains and the musl build, which do not run on
+  # every push. A manual run does the same, for example before a release.
+  schedule:
+    - cron: '17 4 * * 1' # not minute 0: GitHub delays runs scheduled on the hour
+  workflow_dispatch:
 
 # A new push supersedes whatever is still running for the same branch or PR —
 # there is no point burning runners on a commit nobody is looking at any more.
-# Grouping by workflow + ref keeps master, each branch and each PR independent.
+# The pull request number, not github.ref, names a pull request's group, so the
+# `closed` run lands in it. Each branch, pull request and kind of event stays independent.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -18,9 +28,13 @@ env:
   RUST_BACKTRACE: 1
   SCCACHE_GHA_ENABLED: true
 
+# Only a push saves the Rust cache (`save-if`). A cache saved by a pull request can be
+# read by that pull request alone, and it counts against the repository's 10 GB limit,
+# where it pushes out the branch caches that every run restores.
 jobs:
   rust:
     name: Rust CI
+    if: github.event.action != 'closed'
     uses: muvon/ci-workflow/.github/workflows/rust-ci.yml@master
     with:
       feature-flags: '--all-features'
@@ -32,16 +46,16 @@ jobs:
 
   test:
     name: Test Suite
+    if: github.event.action != 'closed'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A pull request tests on Linux only. A push adds Windows and macOS. Beta and
+        # nightly run weekly and on a manual run.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         rust: [1.99.1]
-        include:
-          - os: ubuntu-latest
-            rust: beta
-          - os: ubuntu-latest
-            rust: nightly
+        # The JSON has no space after a colon: ": " inside an unquoted YAML value starts a mapping.
+        include: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '[{"os":"ubuntu-latest","rust":"beta"},{"os":"ubuntu-latest","rust":"nightly"}]' || '[]') }}
     continue-on-error: ${{ matrix.rust == 'nightly' }}
     steps:
       - name: Checkout code
@@ -77,6 +91,8 @@ jobs:
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
@@ -112,6 +128,7 @@ jobs:
 
   coverage:
     name: Coverage Report
+    if: github.event.action != 'closed'
     permissions:
       contents: write # push the badge JSON to the `badges` branch
     uses: muvon/ci-workflow/.github/workflows/rust-coverage.yml@master
@@ -124,8 +141,27 @@ jobs:
         curl -sL "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ORT_VERSION}/${ORT_ASSET}.zip" -o /tmp/ort.zip
         unzip -q /tmp/ort.zip -d /tmp/ort
         echo "ORT_LIB_LOCATION=/tmp/ort/${ORT_ASSET}/lib" >> "$GITHUB_ENV"
+
+  # The musl build proves the static link still works. That depends on the dependencies
+  # and the build configuration, not on ordinary source edits, so it runs when one of
+  # those files changed, weekly, and on a manual run (before a release).
+  musl-changes:
+    name: Musl build needed
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matched: ${{ steps.changed.outputs.matched }}
+    steps:
+      - id: changed
+        uses: muvon/ci-workflow/actions/changed-paths@master
+        with:
+          pattern: '^(Cargo\.(toml|lock)|build\.rs|\.cargo/.*|\.github/workflows/ci\.yml)$'
+
   musl-build:
     name: Musl Build (${{ matrix.target }})
+    needs: musl-changes
+    if: needs.musl-changes.outputs.matched == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
