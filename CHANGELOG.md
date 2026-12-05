@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.15.4] - 2026-12-05
+
+Knowledge maintenance now prunes old versions before maintaining tables.
+
+### 🔧 Improvements & Optimizations
+
+- **dependencies**: refresh Rust dependency versions `a41be95a`
+- **ci**: refine workflow triggers and job selection `82d0a314`
+
+### 🐛 Bug Fixes & Stability
+
+- **knowledge**: prune old versions before table maintenance `b14d37e4`
+
 ## [0.15.3] - 2026-11-24
 
 ### 🔧 Improvements & Optimizations

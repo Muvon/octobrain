@@ -5191,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "octobrain"
-version = "0.15.3"
+version = "0.15.4"
 dependencies = [
  "alloc-stdlib 0.2.2",
  "anyhow",
