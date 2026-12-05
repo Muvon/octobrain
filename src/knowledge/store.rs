@@ -12,7 +12,7 @@ use lancedb::{
 	connect,
 	index::Index,
 	query::{ExecutableQuery, QueryBase, QueryExecutionOptions},
-	table::{NewColumnTransform, OptimizeAction},
+	table::{CompactionOptions, NewColumnTransform, OptimizeAction, OptimizeOptions},
 	Connection, DistanceType, Table,
 };
 use std::sync::Arc;
@@ -29,6 +29,13 @@ use chrono::Duration;
 /// https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf
 /// "Experiments indicate that k = 60 was near-optimal, but that the choice is not critical"
 const RRF_K: f32 = 60.0;
+
+/// How long superseded table versions stay on disk. Every compaction rewrites
+/// the fragments it merges, and the old files live until their version is
+/// pruned: lance's own 7-day default let one busy indexing day fill a 60 GB
+/// account quota. An hour still covers a reader on another machine that holds
+/// an older version over the shared mount.
+const VERSION_RETENTION_HOURS: i64 = 1;
 
 /// Build a `scope IN ('a','b',...)` predicate for the visible scope set.
 /// Returns `None` when `scopes` is `None` (unscoped/admin → no filter) or empty.
@@ -280,7 +287,25 @@ impl KnowledgeStore {
 	/// portion. Callers run this once per indexing operation — NOT per document
 	/// — so a box sweep over N changed files pays one compaction, not N.
 	pub async fn optimize(&self) {
-		self.table.optimize(OptimizeAction::All).await.ok();
+		// Prune runs first: a full disk fails compaction, and a prune queued behind
+		// it never runs, so the table could never shrink again.
+		let actions = [
+			OptimizeAction::Prune {
+				older_than: Some(Duration::hours(VERSION_RETENTION_HOURS)),
+				delete_unverified: None,
+				error_if_tagged_old_versions: None,
+			},
+			OptimizeAction::Compact {
+				options: CompactionOptions::default(),
+				remap_options: None,
+			},
+			OptimizeAction::Index(OptimizeOptions::default()),
+		];
+		for action in actions {
+			if let Err(e) = self.table.optimize(action).await {
+				tracing::warn!("Knowledge table maintenance failed: {}", e);
+			}
+		}
 	}
 
 	/// Bulk-ingest one row per passage `(id, title, text, embedding)`. Unlike
