@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.5] - 2026-12-25
+
+### 🔧 Improvements & Optimizations
+
+- **workflows**: use shared Rust toolchain action `82dfa3c6`
+
+### 🔄 Other Changes
+
+1 maintenance, dependency, and tooling update not listed individually.
+
 ## [0.15.4] - 2026-12-05
 
 Knowledge maintenance now prunes old versions before maintaining tables.
